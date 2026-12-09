@@ -25,8 +25,8 @@ jobs:
           test -x "$APP/DongguaTV"
           mkdir -p "$RUNNER_TEMP/package/Payload" ios-artifact
           cp -R "$APP" "$RUNNER_TEMP/package/Payload/"
-          (cd "$RUNNER_TEMP/package" && /usr/bin/zip -qyr "$GITHUB_WORKSPACE/ios-artifact/DongguaTV-0.1.1-unsigned.ipa" Payload)
-          /usr/bin/unzip -tq ios-artifact/DongguaTV-0.1.1-unsigned.ipa
+          (cd "$RUNNER_TEMP/package" && /usr/bin/zip -qyr "$GITHUB_WORKSPACE/ios-artifact/DongguaTV-0.1.2-unsigned.ipa" Payload)
+          /usr/bin/unzip -tq ios-artifact/DongguaTV-0.1.2-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: DongguaTV-iPhone-unsigned-preview

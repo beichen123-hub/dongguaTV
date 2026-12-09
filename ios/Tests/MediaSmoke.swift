@@ -12,6 +12,15 @@ import Foundation
         let url = try MediaAPI().endpoint("search",[URLQueryItem(name:"wd",value:"剧名 & 标点")])
         precondition(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value == "剧名 & 标点")
         precondition(MediaAPI.secureURL("https://u:p@example.org/video.mp4") == nil)
-        print("iOS media contracts passed")
+        for group in HomeCatalog.Group.allCases {
+            let rows = HomeCatalog.entries(group)
+            precondition(rows.count >= 12)
+            precondition(Set(rows.map(\.id)).count == rows.count)
+            precondition(rows.allSatisfy { $0.artworkURL != nil })
+        }
+        let movieIDs = Set(HomeCatalog.entries(.movies).map(\.id))
+        precondition(HomeCatalog.entries(.series).filter { !movieIDs.contains($0.id) }.count >= 12)
+        precondition(!HomeCatalog.entries(.animation).contains { $0.name == "流浪地球" })
+        print("iOS media and discovery contracts passed")
     }
 }

@@ -58,7 +58,10 @@ struct RootView: View {
                     tab = 1
                 }, openLibrary: { tab = 2 })
                 .navigationDestination(for: DiscoveryRoute.self) { route in
-                    DetailView(title: route.title, library: library, resumeEpisode: route.resumeEpisode)
+                    switch route {
+                    case let .title(title, episode): DetailView(title: title, library: library, resumeEpisode: episode)
+                    case let .lookup(name): SourceLookupView(name: name, library: library)
+                    }
                 }
                 .task { if let values = try? await api.hot() { hot = values } }
                 .refreshable { if let values = try? await api.hot() { hot = values } }
@@ -278,9 +281,51 @@ struct PlayerScreen: View {
     }
 }
 
-struct DiscoveryRoute: Hashable {
-    let title: Title
-    let resumeEpisode: String?
+enum DiscoveryRoute: Hashable {
+    case title(Title, String?)
+    case lookup(String)
+}
+
+@MainActor
+struct SourceLookupView: View {
+    let name: String
+    @ObservedObject var library: LibraryStore
+    @State private var results: [Title] = []
+    @State private var loading = true
+    @State private var error: String?
+    @State private var retry = 0
+
+    var body: some View {
+        List {
+            if loading {
+                HStack { ProgressView(); Text("正在搜索播放源…") }
+            } else if let error {
+                Section { Text(error); Button("重试") { retry += 1 } }
+            } else if results.isEmpty {
+                ContentUnavailableView("暂未找到播放源", systemImage: "film")
+            } else {
+                let exact = results.filter { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) == name }
+                Section(exact.isEmpty ? "相关片名，请确认" : "同名片源") {
+                    ForEach(exact.isEmpty ? results : exact) { title in
+                        NavigationLink { DetailView(title: title, library: library) } label: { TitleRow(title: title) }
+                    }
+                }
+            }
+        }
+        .navigationTitle(name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .task(id: retry) {
+            loading = true; error = nil; results = []
+            defer { if !Task.isCancelled { loading = false } }
+            do {
+                let found = try await MediaAPI().search(name)
+                if !Task.isCancelled { results = found }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
 }
 
 @MainActor
@@ -307,32 +352,77 @@ struct DiscoveryHome: View {
     private var featured: HomePick { HomePick.picks[0] }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header
-                categories
+        VStack(spacing: 0) {
+            header.padding(.top, 8).padding(.bottom, 10)
+            categories.padding(.bottom, 10)
+            ScrollView {
                 if genre == .all {
-                    tile(featured) { hero(featured) }
-                    if !recent.isEmpty {
-                        watchRail
+                    LazyVStack(alignment: .leading, spacing: 22) {
+                        tile(featured) { hero(featured) }
+                        if !recent.isEmpty { watchRail }
+                        if !hot.isEmpty {
+                            rail("近期更新", subtitle: "来自当前片源", items: Array(hot.prefix(16)).enumerated().map {
+                                HomePick(name: $0.element.name, genre: .all, style: $0.offset, title: $0.element)
+                            }, viewAll: nil)
+                        }
+                        ForEach([Genre.movies, .series, .animation]) { category in
+                            rail(category.rawValue, subtitle: category.subtitle, items: HomePick.items(category), viewAll: category)
+                        }
+                        rail("华语剧", subtitle: "与 Android 首页同源", items: HomePick.region(.chinese), viewAll: .series)
+                        rail("日韩剧", subtitle: "与 Android 首页同源", items: HomePick.region(.asian), viewAll: .series)
+                        attribution
                     }
-                    if !hot.isEmpty {
-                        rail("近期更新", subtitle: "来自当前片源", items: Array(hot.prefix(8)).enumerated().map {
-                            HomePick(name: $0.element.name, genre: .all, style: $0.offset, title: $0.element)
-                        })
-                    }
-                    ForEach([Genre.movies, .series, .animation]) { category in
-                        rail(category.rawValue, subtitle: category.subtitle, items: HomePick.picks.filter { $0.genre == category })
-                    }
+                    .padding(.top, 6).padding(.bottom, 20)
                 } else {
-                    rail(genre.rawValue, subtitle: genre.subtitle, items: HomePick.picks.filter { $0.genre == genre })
+                    LazyVStack(alignment: .leading, spacing: 22) {
+                        grid(genre.rawValue, items: HomePick.items(genre))
+                        if genre == .series {
+                            grid("华语剧", items: HomePick.region(.chinese))
+                            grid("日韩剧", items: HomePick.region(.asian))
+                        }
+                        attribution
+                    }
+                    .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 20)
                 }
             }
-            .padding(.vertical, 18)
-            .padding(.bottom, 20)
+            .id(genre)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var attribution: some View {
+        Text("片单及海报数据来自 TMDB · 具体可播内容以片源搜索为准")
+            .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 20)
+    }
+
+    private func grid(_ heading: String, items: [HomePick]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text("\(items.count) 部").font(.footnote).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 105, maximum: 175), spacing: 12, alignment: .top)], alignment: .leading, spacing: 16) {
+                ForEach(items) { pick in
+                    tile(pick) { poster(pick, fixedWidth: nil) }
+                }
+            }
+        }
+    }
+
+    private func poster(_ pick: HomePick, fixedWidth: CGFloat?) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Artwork(pick: pick, wide: false)
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                .clipShape(.rect(cornerRadius: 15))
+                .accessibilityHidden(true)
+            Text(pick.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(width: fixedWidth)
+        .contentShape(.interaction, Rectangle())
+        .accessibilityLabel(pick.name)
     }
 
     private var header: some View {
@@ -357,23 +447,14 @@ struct DiscoveryHome: View {
     }
 
     private var categories: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(Genre.allCases) { item in
-                    Button {
-                        genre = item
-                    } label: {
-                        Text(item.rawValue).font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 17).frame(minHeight: 44)
-                            .foregroundStyle(genre == item ? Color.white : Color.primary)
-                            .background(genre == item ? Color(red: 0.02, green: 0.34, blue: 0.72) : Color(uiColor: .secondarySystemGroupedBackground), in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(genre == item ? [.isSelected] : [])
-                }
-            }.padding(.horizontal, 20)
+        Picker("影片分类", selection: $genre) {
+            ForEach(Genre.allCases) { item in
+                Text(item.rawValue).tag(item)
+            }
         }
-        .scrollIndicators(.hidden)
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 20)
+        .accessibilityIdentifier("discover.category")
     }
 
     private func hero(_ pick: HomePick) -> some View {
@@ -421,7 +502,7 @@ struct DiscoveryHome: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 12) {
                     ForEach(Array(recent.prefix(6))) { record in
-                        NavigationLink(value: DiscoveryRoute(title: record.title, resumeEpisode: record.episode)) {
+                        NavigationLink(value: DiscoveryRoute.title(record.title, record.episode)) {
                             HStack(spacing: 10) {
                                 Cover(url: record.title.image, width: 49, height: 63)
                                 VStack(alignment: .leading, spacing: 4) {
@@ -442,35 +523,32 @@ struct DiscoveryHome: View {
         }
     }
 
-    private func rail(_ title: String, subtitle: String, items: [HomePick]) -> some View {
+    private func rail(_ title: String, subtitle: String, items: [HomePick], viewAll: Genre?) -> some View {
         VStack(alignment: .leading, spacing: 11) {
-            watchRailHeading(title, subtitle: subtitle).padding(.horizontal, 20)
+            HStack {
+                watchRailHeading(title, subtitle: subtitle)
+                Spacer()
+                if let viewAll {
+                    Button("查看全部") { genre = viewAll }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .accessibilityLabel("查看全部" + title)
+                }
+            }.padding(.horizontal, 20)
             ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 13) {
+                LazyHStack(alignment: .top, spacing: 13) {
                     ForEach(items) { pick in
-                        tile(pick) {
-                            VStack(alignment: .leading, spacing: 7) {
-                                Artwork(pick: pick, wide: false)
-                                    .frame(width: 116, height: 155)
-                                    .clipShape(.rect(cornerRadius: 16))
-                                    .accessibilityHidden(true)
-                                Text(pick.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                                    .frame(width: 116, alignment: .leading)
-                            }
-                        }.accessibilityLabel(pick.name)
+                        tile(pick) { poster(pick, fixedWidth: 116) }
                     }
-                }.padding(.horizontal, 20).scrollTargetLayout()
-            }.scrollIndicators(.hidden).scrollTargetBehavior(.viewAligned)
+                }.padding(.horizontal, 20)
+            }.scrollIndicators(.hidden)
         }
     }
 
-    @ViewBuilder
     private func tile<LabelBody: View>(_ pick: HomePick, @ViewBuilder label: () -> LabelBody) -> some View {
-        if let title = pick.title {
-            NavigationLink(value: DiscoveryRoute(title: title, resumeEpisode: nil), label: label).buttonStyle(.plain)
-        } else {
-            Button { openSearch(pick.name) } label: { label() }.buttonStyle(.plain)
-        }
+        NavigationLink(value: pick.title.map { DiscoveryRoute.title($0, nil) } ?? .lookup(pick.name)) {
+            label().contentShape(.interaction, Rectangle())
+        }.buttonStyle(.plain)
     }
 }
 
@@ -493,7 +571,7 @@ struct Artwork: View {
                         .font(.system(size: wide ? 85 : 42, weight: .light))
                         .foregroundStyle(.white.opacity(0.8))
                         .offset(x: wide ? geo.size.width * 0.27 : 12, y: wide ? -63 : -5)
-                    if let url = pick.title?.image {
+                    if let url = pick.title?.image ?? pick.posterURL {
                         AsyncImage(url: url) { phase in
                             if let image = phase.image {
                                 image.resizable().scaledToFill().frame(width: geo.size.width, height: geo.size.height).clipped()
@@ -513,7 +591,9 @@ struct HomePick: Identifiable {
     let genre: DiscoveryHome.Genre
     let style: Int
     let title: Title?
-    var id: String { title?.id ?? name }
+    var posterURL: URL? = nil
+    var metadataID: String? = nil
+    var id: String { title?.id ?? metadataID ?? name }
     var icon: String {
         switch genre {
         case .movies: return style.isMultiple(of: 2) ? "sparkles" : "film"
@@ -531,6 +611,30 @@ struct HomePick: Identifiable {
             Color(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
         }
     }
+    static func items(_ genre: DiscoveryHome.Genre) -> [HomePick] {
+        let bundled = picks.filter { $0.genre == genre }
+        let group: HomeCatalog.Group
+        switch genre {
+        case .movies: group = .movies
+        case .series: group = .series
+        case .animation: group = .animation
+        case .all: return bundled
+        }
+        let names = Set(bundled.map(\.name))
+        return bundled + metadata(group, genre: genre).filter { !names.contains($0.name) }
+    }
+
+    static func region(_ group: HomeCatalog.Group) -> [HomePick] {
+        metadata(group, genre: .series)
+    }
+
+    private static func metadata(_ group: HomeCatalog.Group, genre: DiscoveryHome.Genre) -> [HomePick] {
+        HomeCatalog.entries(group).enumerated().map { index, item in
+            HomePick(name: item.name, genre: genre, style: index, title: nil, posterURL: item.artworkURL,
+                     metadataID: group.rawValue + ":" + String(item.id))
+        }
+    }
+
     // Editorial picks are available offline. Missing or changed sources go through search, not guessed streams.
     static let picks: [HomePick] = [
         HomePick(name: "流浪地球", genre: .movies, style: 0, title: Title(source: "guangsu", key: "41107", name: "流浪地球", cover: "https://img.guangsuimage.com/upload/vod/20220411-1/494cd9c72e5c6098760c2d2f862c14e1.jpg", provider: "光速资源", note: "正片")),
