@@ -8,8 +8,8 @@ permissions:
   contents: read
 jobs:
   iphone:
-    runs-on: macos-15
-    timeout-minutes: 15
+    runs-on: macos-15-intel
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Validate API and source parser
