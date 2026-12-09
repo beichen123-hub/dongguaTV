@@ -18,6 +18,11 @@ struct Title: Codable, Identifiable, Hashable {
         case provider = "site_name", note = "vod_remarks"
     }
 
+    init(source: String, key: String, name: String, cover: String, provider: String, note: String) {
+        self.source = source; self.key = key; self.name = name
+        self.cover = cover; self.provider = provider; self.note = note
+    }
+
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         source = values.text(.source); key = values.text(.key)
