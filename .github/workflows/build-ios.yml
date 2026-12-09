@@ -1,0 +1,35 @@
+name: iOS native preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-native-preview]
+    paths: [ios/**, .github/workflows/build-ios.yml]
+permissions:
+  contents: read
+jobs:
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate API and source parser
+        run: |
+          xcodebuild -version
+          swiftc ios/DongguaTV/Media.swift ios/Tests/MediaSmoke.swift -o "$RUNNER_TEMP/media-smoke"
+          "$RUNNER_TEMP/media-smoke"
+      - name: Build native iPhone app, without signing
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/DongguaTV.xcodeproj -scheme DongguaTV -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios-build" CODE_SIGNING_ALLOWED=NO build
+          APP="$RUNNER_TEMP/ios-build/Build/Products/Debug-iphoneos/DongguaTV.app"
+          test -x "$APP/DongguaTV"
+          mkdir -p "$RUNNER_TEMP/package/Payload" ios-artifact
+          cp -R "$APP" "$RUNNER_TEMP/package/Payload/"
+          (cd "$RUNNER_TEMP/package" && /usr/bin/zip -qyr "$GITHUB_WORKSPACE/ios-artifact/DongguaTV-0.1.0-unsigned.ipa" Payload)
+          /usr/bin/unzip -tq ios-artifact/DongguaTV-0.1.0-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DongguaTV-iPhone-unsigned-preview
+          path: ios-artifact/*.ipa
+          if-no-files-found: error
+          retention-days: 14
